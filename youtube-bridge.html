@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube Bridge</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      color: #fff;
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    }
+    body {
+      overflow: hidden;
+    }
+    #player,
+    #fallback {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #fallback {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      padding: 24px;
+      background: #111827;
+      text-align: center;
+      box-sizing: border-box;
+    }
+    #fallback.show {
+      display: flex;
+    }
+    #fallback a {
+      color: #fff;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <div id="fallback">
+    <div>当前视频无法在内嵌播放器中播放</div>
+    <a id="open-link" href="#" target="_blank" rel="noopener">在 YouTube 打开</a>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const videoId = params.get("v") || params.get("videoId") || "";
+      const startSec = Math.max(0, Math.round(Number(params.get("start")) || 0));
+      const playerHost = "https://www.youtube-nocookie.com";
+      const openLink = document.getElementById("open-link");
+      const fallback = document.getElementById("fallback");
+      let player = null;
+      let apiReady = false;
+
+      function pageUrl(sec) {
+        const url = new URL("https://www.youtube.com/watch");
+        url.searchParams.set("v", videoId);
+        if (sec > 0) url.searchParams.set("t", sec + "s");
+        return url.toString();
+      }
+
+      function showFallback(sec) {
+        fallback.classList.add("show");
+        openLink.href = pageUrl(sec);
+        try {
+          parent.postMessage({ type: "YT_BRIDGE_ERROR", videoId, sec }, "*");
+        } catch {}
+      }
+
+      if (!videoId) {
+        showFallback(0);
+        return;
+      }
+
+      openLink.href = pageUrl(startSec);
+
+      window.onYouTubeIframeAPIReady = function () {
+        apiReady = true;
+        player = new YT.Player("player", {
+          width: "100%",
+          height: "100%",
+          videoId,
+          host: playerHost,
+          playerVars: {
+            autoplay: 0,
+            controls: 1,
+            rel: 0,
+            playsinline: 1,
+            start: startSec,
+            origin: location.origin,
+          },
+          events: {
+            onReady: function () {
+              try {
+                parent.postMessage({ type: "YT_BRIDGE_READY", videoId }, "*");
+              } catch {}
+            },
+            onError: function (event) {
+              showFallback(player && typeof player.getCurrentTime === "function"
+                ? Math.round(player.getCurrentTime())
+                : startSec);
+              console.warn("[youtube-bridge] player error:", event && event.data);
+            },
+          },
+        });
+      };
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "YT_BRIDGE_SEEK") {
+          const sec = Math.max(0, Math.round(Number(msg.startSec) || 0));
+          if (player && typeof player.seekTo === "function") {
+            try {
+              player.seekTo(sec, true);
+              if (msg.autoplay && typeof player.playVideo === "function") player.playVideo();
+              return;
+            } catch {}
+          }
+          location.replace(`${location.pathname}?v=${encodeURIComponent(videoId)}&start=${encodeURIComponent(sec)}`);
+        }
+      });
+
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.async = true;
+      script.onerror = () => showFallback(startSec);
+      document.head.appendChild(script);
+
+      setTimeout(() => {
+        if (!apiReady) showFallback(startSec);
+      }, 6000);
+    })();
+  </script>
+</body>
+</html>
